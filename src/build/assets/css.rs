@@ -106,9 +106,8 @@ fn css_bundle_rec(
 //   and left untouched otherwise
 // - remotes are left untouched
 // - missing local targets are hard errors
-// - @import targets are always content-hashed, dev included,
-// So editing an imported file yields a new url and the browser re-fetches it
-// instead of serving a cached copy of the parent css.
+// - @import targets inherit `options.hash`: prod hashes them, dev keeps stable
+//   names that stay fresh with the server's no-store assets.
 fn css_imports_rewrite(
     stylesheet: &mut StyleSheet,
     asset_path: &Path,
@@ -162,10 +161,7 @@ fn css_imports_rewrite(
                     src,
                     dist,
                     &imported_dir,
-                    &BuildOptions {
-                        hash: true,
-                        ..options.clone()
-                    },
+                    options,
                     state,
                     stack,
                 )?;
@@ -420,10 +416,9 @@ mod tests {
             .filter(|n| n.ends_with(".css"))
             .collect();
         assert_eq!(resets.len(), 1, "{resets:?}");
-        assert!(
-            resets[0].starts_with("reset-") && resets[0].ends_with(".css"),
-            "dev import target must be content-hashed: {}",
-            resets[0]
+        assert_eq!(
+            resets[0], "reset.css",
+            "dev import target must keep its source name"
         );
         let out_code = fs::read_to_string(dist.join("styles/main.css")).unwrap();
         assert!(out_code.contains(&resets[0]), "got: {out_code}");
@@ -440,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn css_import_dev_hashes_import_targets() {
+    fn css_import_dev_keeps_stable_names() {
         let dir = tempdir().unwrap();
         let src = fs::canonicalize(dir.path()).unwrap();
         fs::create_dir_all(src.join("styles/sub")).unwrap();
@@ -462,14 +457,14 @@ mod tests {
             .into_iter()
             .filter(|n| n.ends_with(".css"))
             .collect();
-        assert_eq!(first_resets.len(), 1, "{first_resets:?}");
-        assert!(
-            first_resets[0].starts_with("reset-") && first_resets[0].ends_with(".css"),
-            "dev import target must be content-hashed: {}",
-            first_resets[0]
+        assert_eq!(
+            first_resets,
+            ["reset.css"],
+            "dev import target must keep its source name"
         );
         let first_main = fs::read_to_string(first_dist.join("styles/main.css")).unwrap();
-        assert!(first_main.contains(&first_resets[0]), "got: {first_main}");
+        assert!(first_main.contains("reset.css"), "got: {first_main}");
+        assert!(!first_main.contains("reset-"), "got: {first_main}");
 
         let second_dist = src.join("out2");
         write_css(&reset_source, "p { margin: 0 0 1rem; }\n");
@@ -485,21 +480,15 @@ mod tests {
             .into_iter()
             .filter(|n| n.ends_with(".css"))
             .collect();
-        assert_eq!(second_resets.len(), 1, "{second_resets:?}");
-        assert!(
-            second_resets[0].starts_with("reset-") && second_resets[0].ends_with(".css"),
-            "got: {}",
-            second_resets[0]
+        assert_eq!(
+            second_resets,
+            ["reset.css"],
+            "the dev output name must not change between builds"
         );
-        assert_ne!(
-            second_resets[0], first_resets[0],
-            "editing the imported file must change its output name so browsers re-fetch it"
-        );
+        let reset_code = fs::read_to_string(second_dist.join("styles/sub/reset.css")).unwrap();
+        assert!(reset_code.contains("1rem"), "got: {reset_code}");
         let second_main = fs::read_to_string(second_dist.join("styles/main.css")).unwrap();
-        assert!(
-            second_main.contains(&second_resets[0]),
-            "got: {second_main}"
-        );
+        assert!(second_main.contains("reset.css"), "got: {second_main}");
     }
 
     #[test]
