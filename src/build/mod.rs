@@ -168,6 +168,9 @@ pub struct BuildOptions {
 impl BuildOptions {
     /// Unminified, sourcemapped, no-hash filenames.
     ///
+    /// Dev CSS `@import`s keep stable names and get a per-build `?b=` query,
+    /// so edits refetch even when the browser cached the import URL.
+    ///
     /// ```
     /// use bundla::BuildOptions;
     ///
@@ -265,6 +268,7 @@ pub async fn build(src: &Path, dist: &Path, options: &BuildOptions) -> Result<Ve
     }
 
     let mut warnings = Vec::new();
+    let build_id = (!options.hash).then(build_id_generate);
 
     let dist_tmp = dist
         .parent()
@@ -283,8 +287,15 @@ pub async fn build(src: &Path, dist: &Path, options: &BuildOptions) -> Result<Ve
         return Err(err);
     }
 
-    if let Err(err) =
-        page_list_bundle(&page_path_list, &src, &dist_tmp, options, &mut warnings).await
+    if let Err(err) = page_list_bundle(
+        &page_path_list,
+        &src,
+        &dist_tmp,
+        options,
+        build_id.as_deref(),
+        &mut warnings,
+    )
+    .await
     {
         let _ = fs::remove_dir_all(&dist_tmp);
 
@@ -302,11 +313,20 @@ pub async fn build(src: &Path, dist: &Path, options: &BuildOptions) -> Result<Ve
     Ok(warnings)
 }
 
+fn build_id_generate() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .to_string()
+}
+
 async fn page_list_bundle(
     page_path_list: &[PathBuf],
     src: &Path,
     dist: &Path,
     options: &BuildOptions,
+    build_id: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
     fs::create_dir_all(dist)
@@ -316,7 +336,10 @@ async fn page_list_bundle(
     let mut cache: HashMap<PathBuf, String> = HashMap::new();
 
     for page_path in page_path_list {
-        page_bundle(page_path, src, dist, options, &mut cache, warnings).await?;
+        page_bundle(
+            page_path, src, dist, options, build_id, &mut cache, warnings,
+        )
+        .await?;
     }
 
     Ok(())
@@ -347,6 +370,7 @@ async fn page_bundle(
     src: &Path,
     dist: &Path,
     options: &BuildOptions,
+    build_id: Option<&str>,
     cache: &mut HashMap<PathBuf, String>,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -364,7 +388,8 @@ async fn page_bundle(
                 Some(file_name) => file_name.clone(),
                 None => {
                     let name =
-                        asset_process(&asset_path, src, dist, options, cache, warnings).await?;
+                        asset_process(&asset_path, src, dist, options, build_id, cache, warnings)
+                            .await?;
 
                     cache.insert(asset_path.clone(), name.clone());
                     name
@@ -477,6 +502,7 @@ mod tests {
             &src,
             &dist,
             &BuildOptions::PROD,
+            None,
             &mut cache,
             &mut vec![],
         )
@@ -509,6 +535,7 @@ mod tests {
             &src,
             &dist,
             &BuildOptions::PROD,
+            None,
             &mut cache,
             &mut vec![],
         )

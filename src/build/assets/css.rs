@@ -18,6 +18,7 @@ use super::{
 struct CssState<'a> {
     cache: &'a mut HashMap<PathBuf, String>,
     warnings: &'a mut Vec<String>,
+    build_id: Option<&'a str>,
 }
 
 pub fn css_bundle(
@@ -26,11 +27,16 @@ pub fn css_bundle(
     dist: &Path,
     dir: &Path,
     options: &BuildOptions,
+    build_id: Option<&str>,
     cache: &mut HashMap<PathBuf, String>,
     warnings: &mut Vec<String>,
 ) -> Result<String, String> {
     let mut stack: Vec<PathBuf> = Vec::new();
-    let mut state = CssState { cache, warnings };
+    let mut state = CssState {
+        cache,
+        warnings,
+        build_id,
+    };
     css_bundle_rec(asset_path, src, dist, dir, options, &mut state, &mut stack)
 }
 
@@ -107,7 +113,7 @@ fn css_bundle_rec(
 // - remotes are left untouched
 // - missing local targets are hard errors
 // - @import targets inherit `options.hash`: prod hashes them, dev keeps stable
-//   names that stay fresh with the server's no-store assets.
+//   names and adds a per-build `b=` query so imports refetch after reload.
 fn css_imports_rewrite(
     stylesheet: &mut StyleSheet,
     asset_path: &Path,
@@ -170,7 +176,11 @@ fn css_imports_rewrite(
             }
         };
 
-        let rewritten = path::asset_ref_rewrite(import_ref_cleaned, &file_name);
+        // Pass the original ref so existing ?query/#fragment are preserved.
+        let mut rewritten = path::asset_ref_rewrite(import_ref, &file_name);
+        if let Some(id) = state.build_id {
+            rewritten = path::url_query_param_add(&rewritten, "b", id);
+        }
         import.url = rewritten.into();
     }
 
@@ -197,12 +207,14 @@ mod tests {
         dir: &Path,
         options: &BuildOptions,
     ) -> Result<String, String> {
+        let build_id = (!options.hash).then_some("testbuild");
         css_bundle(
             source,
             src,
             dist,
             dir,
             options,
+            build_id,
             &mut HashMap::new(),
             &mut Vec::new(),
         )
@@ -415,22 +427,21 @@ mod tests {
             .into_iter()
             .filter(|n| n.ends_with(".css"))
             .collect();
-        assert_eq!(resets.len(), 1, "{resets:?}");
         assert_eq!(
-            resets[0], "reset.css",
+            resets,
+            ["reset.css"],
             "dev import target must keep its source name"
         );
         let out_code = fs::read_to_string(dist.join("styles/main.css")).unwrap();
-        assert!(out_code.contains(&resets[0]), "got: {out_code}");
         assert!(
-            out_code.contains("width"),
-            "media condition kept, got: {out_code}"
+            out_code.contains("./sub/reset.css?b=testbuild"),
+            "dev import must be cache-busted: {out_code}"
         );
         assert!(
-            out_code.contains("100px"),
+            out_code.contains("width") && out_code.contains("100px"),
             "media condition kept, got: {out_code}"
         );
-        let reset_code = fs::read_to_string(dist.join("styles/sub").join(&resets[0])).unwrap();
+        let reset_code = fs::read_to_string(dist.join("styles/sub/reset.css")).unwrap();
         assert!(reset_code.contains("margin"), "got: {reset_code}");
     }
 
@@ -463,7 +474,10 @@ mod tests {
             "dev import target must keep its source name"
         );
         let first_main = fs::read_to_string(first_dist.join("styles/main.css")).unwrap();
-        assert!(first_main.contains("reset.css"), "got: {first_main}");
+        assert!(
+            first_main.contains("./sub/reset.css?b=testbuild"),
+            "dev import must be cache-busted: {first_main}"
+        );
         assert!(!first_main.contains("reset-"), "got: {first_main}");
 
         let second_dist = src.join("out2");
@@ -488,7 +502,69 @@ mod tests {
         let reset_code = fs::read_to_string(second_dist.join("styles/sub/reset.css")).unwrap();
         assert!(reset_code.contains("1rem"), "got: {reset_code}");
         let second_main = fs::read_to_string(second_dist.join("styles/main.css")).unwrap();
-        assert!(second_main.contains("reset.css"), "got: {second_main}");
+        assert!(
+            second_main.contains("./sub/reset.css?b=testbuild"),
+            "dev import must stay cache-busted: {second_main}"
+        );
+    }
+
+    #[test]
+    fn css_import_dev_preserves_query_and_adds_build_id() {
+        let dir = tempdir().unwrap();
+        let src = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir_all(src.join("styles/sub")).unwrap();
+        write_css(
+            &src.join("styles/main.css"),
+            "@import url(\"./sub/reset.css?foo=1\");\nbody{}\n",
+        );
+        write_css(&src.join("styles/sub/reset.css"), "p { margin: 0; }\n");
+        let dist = src.join("out");
+
+        bundle_css(
+            &src.join("styles/main.css"),
+            &src,
+            &dist,
+            Path::new("styles"),
+            &BuildOptions::DEV,
+        )
+        .unwrap();
+
+        let out_code = fs::read_to_string(dist.join("styles/main.css")).unwrap();
+        assert!(
+            out_code.contains("./sub/reset.css?foo=1&b=testbuild"),
+            "existing query must be preserved and build id appended: {out_code}"
+        );
+    }
+
+    #[test]
+    fn css_import_dev_busts_nested_imports() {
+        let dir = tempdir().unwrap();
+        let src = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir_all(src.join("styles/sub")).unwrap();
+        write_css(
+            &src.join("styles/main.css"),
+            "@import url(\"./sub/mid.css\");\nbody{}\n",
+        );
+        write_css(
+            &src.join("styles/sub/mid.css"),
+            "@import url(\"./leaf.css\");\np{color:red}\n",
+        );
+        write_css(&src.join("styles/sub/leaf.css"), "a{color:blue}\n");
+        let dist = src.join("out");
+
+        bundle_css(
+            &src.join("styles/main.css"),
+            &src,
+            &dist,
+            Path::new("styles"),
+            &BuildOptions::DEV,
+        )
+        .unwrap();
+
+        let main = fs::read_to_string(dist.join("styles/main.css")).unwrap();
+        assert!(main.contains("./sub/mid.css?b=testbuild"), "got: {main}");
+        let mid = fs::read_to_string(dist.join("styles/sub/mid.css")).unwrap();
+        assert!(mid.contains("./leaf.css?b=testbuild"), "got: {mid}");
     }
 
     #[test]
@@ -514,6 +590,7 @@ mod tests {
             &dist,
             Path::new("styles"),
             &BuildOptions::PROD,
+            None,
             &mut cache,
             &mut Vec::new(),
         )
@@ -524,6 +601,7 @@ mod tests {
             &dist,
             Path::new("styles"),
             &BuildOptions::PROD,
+            None,
             &mut cache,
             &mut Vec::new(),
         )
@@ -652,6 +730,7 @@ mod tests {
             &dist,
             Path::new("styles"),
             &BuildOptions::PROD,
+            None,
             &mut HashMap::new(),
             &mut warnings,
         )

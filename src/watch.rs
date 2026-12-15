@@ -236,6 +236,7 @@ impl Watch {
 // It only works with stable filenames.
 // With hashed filenames the build change the name so the stale href would 404.
 // Ask for a full page reload instead, which picks up the fresh hashed references.
+// In dev, rewritten @import URLs carry a per-build `b=` query so imports refetch.
 fn browser_reload(reload_type: ReloadType, options: &BuildOptions) -> ReloadType {
     if options.hash {
         ReloadType::Page

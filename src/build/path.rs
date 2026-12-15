@@ -226,6 +226,20 @@ pub fn url_ref_split(url_ref: &str) -> (&str, &str) {
     }
 }
 
+// Add or append a query param, preserving any #fragment.
+pub fn url_query_param_add(url_ref: &str, key: &str, value: &str) -> String {
+    let (before_fragment, fragment) = match url_ref.find('#') {
+        Some(i) => (&url_ref[..i], &url_ref[i..]),
+        None => (url_ref, ""),
+    };
+    let sep = if before_fragment.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    format!("{before_fragment}{sep}{key}={value}{fragment}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -257,6 +271,38 @@ mod tests {
     #[test]
     fn url_ref_split_empty() {
         assert_eq!(url_ref_split(""), ("", ""));
+    }
+
+    #[test]
+    fn url_query_param_add_appends_query() {
+        assert_eq!(
+            url_query_param_add("typography.css", "b", "123"),
+            "typography.css?b=123"
+        );
+    }
+
+    #[test]
+    fn url_query_param_add_preserves_existing_query() {
+        assert_eq!(
+            url_query_param_add("typography.css?foo=1", "b", "123"),
+            "typography.css?foo=1&b=123"
+        );
+    }
+
+    #[test]
+    fn url_query_param_add_preserves_fragment() {
+        assert_eq!(
+            url_query_param_add("typography.css#top", "b", "123"),
+            "typography.css?b=123#top"
+        );
+    }
+
+    #[test]
+    fn url_query_param_add_preserves_query_and_fragment() {
+        assert_eq!(
+            url_query_param_add("typography.css?foo=1#top", "b", "123"),
+            "typography.css?foo=1&b=123#top"
+        );
     }
 
     #[test]

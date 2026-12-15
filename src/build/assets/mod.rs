@@ -28,6 +28,7 @@ pub async fn asset_process(
     src: &Path,
     dist: &Path,
     options: &BuildOptions,
+    build_id: Option<&str>,
     cache: &mut HashMap<PathBuf, String>,
     warnings: &mut Vec<String>,
 ) -> Result<String, String> {
@@ -42,11 +43,12 @@ pub async fn asset_process(
     let dir = asset_path_relative
         .parent()
         .unwrap_or_else(|| Path::new(""));
+
     match ext.as_str() {
         #[cfg(feature = "css")]
-        e if CSS_EXTENSIONS.contains(&e) => {
-            css_bundle(asset_path, src, dist, dir, options, cache, warnings)
-        }
+        e if CSS_EXTENSIONS.contains(&e) => css_bundle(
+            asset_path, src, dist, dir, options, build_id, cache, warnings,
+        ),
         #[cfg(feature = "js")]
         e if JS_EXTENSIONS.contains(&e) => {
             js_bundle(
@@ -60,6 +62,7 @@ pub async fn asset_process(
             )
             .await
         }
+
         #[cfg(not(feature = "css"))]
         e if CSS_EXTENSIONS.contains(&e) => Err(format!(
             "css bundling requires the `css` feature: {}",
@@ -209,6 +212,7 @@ mod tests {
             &src,
             &dist,
             &BuildOptions::DEV,
+            None,
             &mut HashMap::new(),
             &mut vec![],
         )
@@ -234,6 +238,7 @@ mod tests {
             &src,
             &dist,
             &BuildOptions::DEV,
+            None,
             &mut HashMap::new(),
             &mut vec![],
         )
@@ -259,6 +264,7 @@ mod tests {
             &src,
             &dist,
             &BuildOptions::DEV,
+            None,
             &mut HashMap::new(),
             &mut vec![],
         )
@@ -281,6 +287,7 @@ mod tests {
             &src,
             &dist,
             &BuildOptions::DEV,
+            None,
             &mut HashMap::new(),
             &mut vec![],
         )
@@ -310,6 +317,7 @@ mod tests {
             &src,
             &dist,
             &options,
+            None,
             &mut HashMap::new(),
             &mut vec![],
         )
